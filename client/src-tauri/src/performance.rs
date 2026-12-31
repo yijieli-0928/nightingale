@@ -305,19 +305,99 @@ fn mix_with_instrumental(
     vocal_path: &std::path::Path,
     instrumental_path: &std::path::Path,
     mixed_path: &std::path::Path,
+    frames: &[Vec<Option<f64>>],
 ) -> Result<(), String> {
     let rate = read_wav_sample_rate(vocal_path);
     let mut vocal = decode_wav_mono(vocal_path)?;
     normalize_peak(&mut vocal);
     let (inst, inst_rate) = decode_mp3_mono(instrumental_path)?;
     let inst = resample_linear(&inst, inst_rate, rate);
-    let n = vocal.len().max(inst.len());
-    let mut out = vec![0.0f32; n];
-    for i in 0..n {
-        let v = vocal.get(i).copied().unwrap_or(0.0) * VOCAL_GAIN;
-        let m = inst.get(i).copied().unwrap_or(0.0) * INST_GAIN;
-        out[i] = (v + m).clamp(-1.0, 1.0);
+    let rate_f = rate as f64;
+
+    // Re-align the vocal recording with the instrumental along the playback
+    // time axis. Column 0 of each frame is the playback position, which does
+    // NOT advance uniformly: the user can seek back to redo a passage, so the
+    // recording (a continuous stream) must be re-mapped per frame instead of
+    // being hard-aligned at sample 0.
+    //
+    // Real recording time per frame: newer sessions store it in column 4
+    // (realTime). For archives without it, fall back to a uniform spread of
+    // the recording duration across frames.
+    let n = frames.len();
+    if n < 2 {
+        return Err("not enough pitch frames to align mixing".into());
     }
+    let uniform_dt = vocal.len() as f64 / rate_f / n as f64;
+    let real_t: Vec<f64> = if frames.iter().all(|f| f.len() >= 5 && f[4].is_some()) {
+        frames.iter().map(|f| f[4].unwrap()).collect()
+    } else {
+        (0..n).map(|i| i as f64 * uniform_dt).collect()
+    };
+
+    let mut out = vec![0.0f32; vocal.len().max(inst.len())];
+    let mut add_src_to_dst = |src: &[f32], da: usize, db: usize, out: &mut [f32]| {
+        let db = db.min(out.len());
+        if db <= da || src.len() < 2 {
+            return;
+        }
+        let dl = db - da;
+        for j in 0..dl {
+            let p = j as f64 / dl as f64 * (src.len() - 1) as f64;
+            let i0 = p as usize;
+            let i1 = (i0 + 1).min(src.len() - 1);
+            let frac = (p - i0 as f64) as f32;
+            out[da + j] += (src[i0] * (1.0 - frac) + src[i1] * frac) * VOCAL_GAIN;
+        }
+    };
+
+    for i in 0..n - 1 {
+        let r0 = real_t[i];
+        let r1 = real_t[i + 1];
+        let t0 = frames[i][0].unwrap_or(0.0);
+        let t1 = frames[i + 1][0].unwrap_or(t0);
+        if t1 < t0 - 0.2 {
+            // Seek back: the user redid this passage. Drop the previous take
+            // and let the re-sung frames fill [t1, ...) afterwards.
+            let a = (t1 * rate_f) as usize;
+            let b = ((t0 * rate_f) as usize).min(out.len());
+            if a < b {
+                for s in &mut out[a..b] {
+                    *s = 0.0;
+                }
+            }
+            continue;
+        }
+        if t1 - t0 > 1.0 {
+            // Forward seek: the passage was skipped, drop the vocal.
+            continue;
+        }
+        let sa = (r0 * rate_f) as usize;
+        let sb = ((r1 * rate_f) as usize).min(vocal.len());
+        let da = (t0 * rate_f) as usize;
+        let db = (t1 * rate_f) as usize;
+        if sb <= sa {
+            continue;
+        }
+        add_src_to_dst(&vocal[sa..sb], da, db, &mut out);
+    }
+    // Tail after the last frame (post-song stop): place as-is.
+    let rl = real_t[n - 1];
+    let tl = frames[n - 1][0].unwrap_or(0.0);
+    let sa = (rl * rate_f) as usize;
+    let da = (tl * rate_f) as usize;
+    let seg = vocal.len().saturating_sub(sa).min(out.len().saturating_sub(da));
+    if seg > 0 && da < out.len() {
+        for j in 0..seg {
+            out[da + j] += vocal[sa + j] * VOCAL_GAIN;
+        }
+    }
+
+    for i in 0..out.len() {
+        let m = inst.get(i).copied().unwrap_or(0.0) * INST_GAIN;
+        out[i] = (out[i] + m).clamp(-1.0, 1.0);
+    }
+    let out_len = inst.len().max(1);
+    out.truncate(out_len);
     write_wav_mono(mixed_path, &out, rate)
 }
 
@@ -399,7 +479,7 @@ fn save_performance_blocking(
     let inst = PathBuf::from(&paths.instrumental);
     if inst.is_file() {
         let mixed_dst = dir.join(format!("{id}_mixed.wav"));
-        if mix_with_instrumental(&vocal_dst, &inst, &mixed_dst).is_ok() {
+        if mix_with_instrumental(&vocal_dst, &inst, &mixed_dst, &frames).is_ok() {
             has_mixed = true;
         } else {
             tracing::warn!("[performance] mixing failed for {id}");

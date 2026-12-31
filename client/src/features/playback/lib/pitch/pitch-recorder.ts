@@ -1,6 +1,12 @@
 import { invoke, isTauri } from '@/bridge/runtime';
 
-type PitchFrame = [time: number, refHz: number | null, userHz: number | null, similarity: number];
+type PitchFrame = [
+  time: number,
+  refHz: number | null,
+  userHz: number | null,
+  similarity: number,
+  realTime: number,
+];
 
 const COLLECTOR_URL = 'http://127.0.0.1:49321';
 const FLUSH_INTERVAL_MS = 10_000;
@@ -62,6 +68,10 @@ export const pitchRecorder = {
       refHz === null ? null : Number(refHz.toFixed(2)),
       userHz === null ? null : Number(userHz.toFixed(2)),
       Number(similarity.toFixed(4)),
+      // Real elapsed time since recording start. Playback time (col 0) jumps
+      // when the user seeks; this column keeps the recording axis stable so
+      // the archive mixer can re-align vocal audio after seek backs.
+      Number(((Date.now() - startedAt) / 1000).toFixed(3)),
     ]);
   },
 

@@ -9,7 +9,7 @@ export type PerformanceSummary = {
   has_mixed: boolean;
 };
 
-export type PerformanceFrame = [time: number, refHz: number | null, userHz: number | null, similarity: number];
+export type PerformanceFrame = [time: number, refHz: number | null, userHz: number | null, similarity: number, realTime?: number];
 
 export type PerformanceDetail = {
   id: string;
