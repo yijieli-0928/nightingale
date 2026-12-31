@@ -74,12 +74,10 @@ fn audio_hosts() -> Vec<(cpal::HostId, &'static str)> {
     cpal::available_hosts()
         .into_iter()
         .map(|id| {
-            let label = match id {
-                #[cfg(windows)]
-                cpal::HostId::Wasapi => "WASAPI",
-                #[cfg(all(windows, feature = "asio"))]
-                cpal::HostId::Asio => "ASIO",
-                _ => id.name(),
+            let label = match id.name() {
+                "WASAPI" => "WASAPI",
+                "ASIO" => "ASIO",
+                other => other,
             };
             (id, label)
         })
@@ -495,7 +493,7 @@ fn try_build_stream(
     monitor_enabled: Arc<AtomicBool>,
 ) -> Option<cpal::Stream> {
     let ch = config.channels as usize;
-    crate::performance::set_stream_rate(config.sample_rate.0);
+    crate::performance::set_stream_rate(config.sample_rate);
     let push_samples: SampleSink = {
         let targets_cb = Arc::clone(&targets);
         let audio_cb = Arc::clone(&audio_shared);
