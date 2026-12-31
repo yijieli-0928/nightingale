@@ -43,6 +43,11 @@ const nativeCommands = new Set([
   'start_mic_capture',
   'set_mic_monitoring',
   'stop_mic_capture',
+  'start_perf_recording',
+  'stop_perf_recording',
+  'save_performance',
+  'list_performances',
+  'read_performance',
 ]);
 
 const apiCall = async (name: string, args: InvokeArgs): Promise<unknown> => {
