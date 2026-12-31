@@ -82,7 +82,10 @@ export const pitchRecorder = {
         await invoke('save_performance', {
           fileHash,
           score,
-          playedAt: Math.floor(sessionStart / 1000),
+          // Must match the score record's played_at (written at settlement
+          // time), not the session start — the leaderboard detail view pairs
+          // archives with score records by |played_at diff| <= 8s.
+          playedAt: Math.floor(Date.now() / 1000),
           frames: captured,
         }).catch(() => {});
       }
