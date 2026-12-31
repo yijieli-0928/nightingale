@@ -174,7 +174,7 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
   const windowSec = 2;
   const step = 1;
   const windows: { start: number; end: number; score: number }[] = [];
-  for (let start = 0; start < duration - windowSec; start += step) {
+  for (let start = 0; start < detail.duration_sec - windowSec; start += step) {
     const inWindow = frames.filter(
       (f) => f[0] >= start && f[0] < start + windowSec,
     );
