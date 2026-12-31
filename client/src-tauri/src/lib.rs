@@ -410,6 +410,11 @@ pub fn run() {
             let window = WebviewWindowBuilder::from_config(app.handle(), window_config)
                 .map_err(|e| e.to_string())?
                 .initialization_script(init_script)
+                // Keep the wry defaults, then work around a GPU-process crash on
+                // machines where the WebView2 GPU process hits a CHECK failure.
+                .additional_browser_args(
+                    "--no-sandbox --disable-gpu --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenPrevention",
+                )
                 .build()
                 .map_err(|e| e.to_string())?;
 

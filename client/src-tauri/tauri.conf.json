@@ -30,8 +30,8 @@
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
-    "targets": "all",
+    "createUpdaterArtifacts": false,
+    "targets": ["nsis"],
     "shortDescription": "Nightingale — Karaoke from your music library.",
     "longDescription": "Nightingale — Karaoke from your music library. Synchronized lyrics, immersive backgrounds, and fullscreen playback for your own tracks. Licensed under the GNU General Public License v3.",
     "category": "Music",

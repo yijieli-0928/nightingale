@@ -8,6 +8,7 @@ import {
   PITCH_WINDOW_SAMPLES,
 } from '@/features/playback/lib/pitch/constants';
 import { createPitchDetector, detectPitchFromSamples } from '@/features/playback/lib/pitch/detect';
+import { pitchRecorder } from '@/features/playback/lib/pitch/pitch-recorder';
 import type { PitchSeries, ReferencePitchTrack } from '@/features/playback/lib/pitch/state';
 import {
   analyzeReferencePitches,
@@ -59,6 +60,7 @@ export function usePitchScoring(
       return;
     }
     bufferRef.current.reset();
+    pitchRecorder.start();
 
     const reference = getReferenceBuffer();
     const track = reference ? analyzeReferencePitches(reference) : null;
@@ -88,6 +90,7 @@ export function usePitchScoring(
 
       bufferRef.current.tryPush(refHz, mp, sim, t);
       scoringRef.current.accumulate(t, refHz, mp, sim);
+      pitchRecorder.frame(t, refHz, mp, sim);
 
       const snapshot = bufferRef.current.snapshot();
       snapshot.referenceTrack = track;

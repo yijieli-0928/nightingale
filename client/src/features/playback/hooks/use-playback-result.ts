@@ -16,6 +16,7 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
+import { pitchRecorder } from '@/features/playback/lib/pitch/pitch-recorder';
 import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { t } from '@/i18n';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
@@ -106,6 +107,7 @@ export function usePlaybackResult(
 
     finishHandledRef.current = true;
     clearSkipOutroPending();
+    pitchRecorder.finish(fileHash, scoreRef.current);
 
     const finalResults = buildFinalResults({
       multiplayer,

@@ -77,9 +77,8 @@ fn audio_hosts() -> Vec<(cpal::HostId, &'static str)> {
             let label = match id {
                 #[cfg(windows)]
                 cpal::HostId::Wasapi => "WASAPI",
-                #[cfg(windows)]
+                #[cfg(all(windows, feature = "asio"))]
                 cpal::HostId::Asio => "ASIO",
-                #[cfg(not(windows))]
                 _ => id.name(),
             };
             (id, label)
