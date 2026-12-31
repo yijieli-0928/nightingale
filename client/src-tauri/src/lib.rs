@@ -1,6 +1,7 @@
 mod backgrounds;
 mod logging;
 mod microphones;
+mod performance;
 
 use std::{
     collections::HashMap,
@@ -14,6 +15,10 @@ use backgrounds::import_custom_background;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use microphones::{
     list_microphones, set_mic_monitoring, set_monitor_gain, start_mic_capture, stop_mic_capture,
+};
+use performance::{
+    list_performances, read_performance, save_performance, start_perf_recording,
+    stop_perf_recording,
 };
 use serde_json::Value;
 use server::{AppState as RemoteAppState, EventBus};
@@ -342,6 +347,11 @@ pub fn run() {
             start_mic_capture,
             set_mic_monitoring,
             stop_mic_capture,
+            start_perf_recording,
+            stop_perf_recording,
+            save_performance,
+            list_performances,
+            read_performance,
         ])
         .setup(|app| {
             let _ = dotenvy::dotenv();

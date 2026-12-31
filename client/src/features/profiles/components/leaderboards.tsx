@@ -1,11 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { TrophyIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 
 import { loadSongsByHashes } from '@/bridge/songs';
+import { listPerformances } from '@/bridge/performance';
 import { useDialog, type DialogMode } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import { topScoresForSong } from '@/features/playback/utils/result';
+import { PerformanceDetailDialog } from '@/features/profiles/components/performance-detail';
 import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { formatDate, t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
@@ -117,6 +120,7 @@ type LeaderboardBoardProps = {
   songBoard: ScoreRecord[];
   songs: Map<string, Song> | undefined;
   loading: boolean;
+  onOpenPerformance: (record: ScoreRecord, song?: Song) => void;
 };
 
 const LeaderboardBoard = ({
@@ -126,6 +130,7 @@ const LeaderboardBoard = ({
   songBoard,
   songs,
   loading,
+  onOpenPerformance,
 }: LeaderboardBoardProps) => {
   if (empty) {
     return (
@@ -147,15 +152,19 @@ const LeaderboardBoard = ({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {songBoard.map(({ profile, score, played_at: playedAt }, index) => (
-            <TableRow key={profile} className="hover:bg-transparent">
+          {songBoard.map((record, index) => (
+            <TableRow
+              key={record.profile}
+              className="cursor-pointer hover:bg-transparent"
+              onClick={() => onOpenPerformance(record)}
+            >
               <TableCell className="px-1 py-2 text-xs tabular-nums">{index + 1}</TableCell>
-              <TableCell className="max-w-0 py-2 text-xs" title={profile}>
-                <div className="truncate">{profile}</div>
-                <AchievedAt playedAt={playedAt} />
+              <TableCell className="max-w-0 py-2 text-xs" title={record.profile}>
+                <div className="truncate">{record.profile}</div>
+                <AchievedAt playedAt={record.played_at} />
               </TableCell>
               <TableCell className="py-2 text-right text-xs font-medium tabular-nums">
-                {score}
+                {record.score}
               </TableCell>
             </TableRow>
           ))}
@@ -182,7 +191,8 @@ const LeaderboardBoard = ({
         {globalBoard.map((record, index) => (
           <TableRow
             key={`${record.song_hash}-${record.profile}-${record.score}-${record.played_at}`}
-            className="hover:bg-transparent"
+            className="cursor-pointer hover:bg-transparent"
+            onClick={() => onOpenPerformance(record, songs?.get(record.song_hash))}
           >
             <TableCell className="px-1 py-2 text-xs tabular-nums">{index + 1}</TableCell>
             <TableCell className="max-w-0 py-2 text-xs">
@@ -299,6 +309,29 @@ export const LeaderboardsDialog = () => {
     },
   });
 
+  const [performanceId, setPerformanceId] = useState<string | null>(null);
+  const [performanceSong, setPerformanceSong] = useState<Song | undefined>(undefined);
+  const openPerformance = async (record: ScoreRecord, song?: Song) => {
+    const list = await listPerformances();
+    const playedAt = Number(record.played_at);
+    const matches = list
+      .filter(
+        (performance) =>
+          performance.file_hash === record.song_hash &&
+          Math.abs(performance.played_at - playedAt) <= 8,
+      )
+      .toSorted(
+        (left, right) =>
+          Math.abs(left.played_at - playedAt) - Math.abs(right.played_at - playedAt),
+      );
+    if (matches.length === 0) {
+      toast.info(t('profiles.performances.noArchive'));
+      return;
+    }
+    setPerformanceSong(song);
+    setPerformanceId(matches[0].id);
+  };
+
   const { title: songTitle, artist: songArtist } = leaderboardSongCopy(songMode?.song);
   const boardEmpty = leaderboardEmpty(globalOpen, globalBoard, songBoard);
 
@@ -325,6 +358,7 @@ export const LeaderboardsDialog = () => {
               songBoard={songBoard}
               songs={leaderboardSongs}
               loading={songsLoading}
+              onOpenPerformance={(record, song) => void openPerformance(record, song)}
             />
           </div>
 
@@ -340,6 +374,12 @@ export const LeaderboardsDialog = () => {
           </DialogFooter>
         </div>
       </DialogContent>
+
+      <PerformanceDetailDialog
+        id={performanceId}
+        song={performanceSong}
+        onClose={() => setPerformanceId(null)}
+      />
     </Dialog>
   );
 };

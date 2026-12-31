@@ -1,3 +1,5 @@
+import { invoke, isTauri } from '@/bridge/runtime';
+
 type PitchFrame = [time: number, refHz: number | null, userHz: number | null, similarity: number];
 
 const COLLECTOR_URL = 'http://127.0.0.1:49321';
@@ -23,17 +25,35 @@ setInterval(() => {
   }
 }, FLUSH_INTERVAL_MS);
 
+function startRecording(): void {
+  if (!isTauri) {
+    return;
+  }
+  void invoke('start_perf_recording').catch(() => {});
+}
+
+function stopRecording(): void {
+  if (!isTauri) {
+    return;
+  }
+  void invoke('stop_perf_recording').catch(() => {});
+}
+
 /**
  * Records every scored pitch frame of the current playback (raw reference and
- * microphone pitches, similarity) and posts the whole session to a local
- * collector on song finish, so the full pitch comparison can be reviewed
- * afterwards. The collector is expected at `COLLECTOR_URL`; when it is not
- * running, all requests fail silently and singing is unaffected.
+ * microphone pitches, similarity) and archives the whole session when the
+ * song finishes:
+ *  - posts the frames to a local collector on 127.0.0.1:49321 (optional),
+ *  - asks the desktop backend to stop the microphone recording and to mix it
+ *    with the instrumental into a replayable performance archive.
+ * The collector is expected at `COLLECTOR_URL`; when it is not running, all
+ * requests fail silently and singing is unaffected.
  */
 export const pitchRecorder = {
   start(): void {
     frames = [];
     startedAt = Date.now();
+    startRecording();
   },
 
   frame(time: number, refHz: number | null, userHz: number | null, similarity: number): void {
@@ -46,10 +66,32 @@ export const pitchRecorder = {
   },
 
   finish(fileHash: string, score: number): void {
-    if (frames.length === 0) {
-      return;
-    }
-    post('/finish', { file_hash: fileHash, score, started_at: startedAt, frames });
+    const captured = frames;
+    const sessionStart = startedAt;
+    frames = [];
+    void (async () => {
+      // Stop first: save_performance consumes the recording stop left behind.
+      if (isTauri) {
+        await invoke('stop_perf_recording').catch(() => {});
+      }
+      if (captured.length === 0) {
+        return;
+      }
+      post('/finish', { file_hash: fileHash, score, started_at: sessionStart, frames: captured });
+      if (isTauri) {
+        await invoke('save_performance', {
+          fileHash,
+          score,
+          playedAt: Math.floor(sessionStart / 1000),
+          frames: captured,
+        }).catch(() => {});
+      }
+    })();
+  },
+
+  /** Stops a still-running recording when playback exits without finishing. */
+  abort(): void {
+    stopRecording();
     frames = [];
   },
 };

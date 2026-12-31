@@ -6,7 +6,7 @@
  * presentational tree that consumes the playback contexts via hooks.
  */
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 
 import type { PlaybackOptions, PlaybackProgress } from '@/bridge/playback-remote';
 import type { PlaybackPlayer } from '@/bridge/playback-session';
@@ -26,6 +26,7 @@ import {
   themeName,
 } from '@/features/playback/components/theme';
 import { usePlaybackInput, usePlaybackResult } from '@/features/playback/hooks';
+import { pitchRecorder } from '@/features/playback/lib/pitch/pitch-recorder';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
 import { usePlaybackRemote } from '@/features/playback/hooks/use-playback-remote';
 import {
@@ -113,6 +114,10 @@ function PlaybackLayout({
 
   const result = usePlaybackResult(song, queuePlayback, players ?? []);
   usePlaybackInput(config, !result.open);
+
+  // If playback exits without finishing (back button, skip), stop a still
+  // running microphone recording so it cannot accumulate across sessions.
+  useEffect(() => () => pitchRecorder.abort(), []);
 
   // One state object feeds the host modals and the phone remote, so both offer
   // exactly the same actions.
