@@ -18,8 +18,8 @@ import type { Song } from '@/types/Song';
 
 const CANVAS_HEIGHT = 200;
 
-const freqToSemitone = (hz: number | null): number | null =>
-  hz !== null && hz > 0 ? 12 * Math.log2(hz / 440) + 69 : null;
+const freqToSemitone = (hz: number | null | undefined): number | null =>
+  hz != null && hz > 0 ? 12 * Math.log2(hz / 440) + 69 : null;
 
 const snapOctave = (diff: number): number => diff - 12 * Math.round(diff / 12);
 

@@ -335,7 +335,7 @@ fn mix_with_instrumental(
     };
 
     let mut out = vec![0.0f32; vocal.len().max(inst.len())];
-    let mut add_src_to_dst = |src: &[f32], da: usize, db: usize, out: &mut [f32]| {
+    let add_src_to_dst = |src: &[f32], da: usize, db: usize, out: &mut [f32]| {
         let db = db.min(out.len());
         if db <= da || src.len() < 2 {
             return;
