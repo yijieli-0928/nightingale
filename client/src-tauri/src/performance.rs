@@ -111,7 +111,7 @@ fn read_wav_sample_rate(path: &std::path::Path) -> u32 {
 // ── Tauri commands ────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn start_perf_recording() -> Result<(), String> {
+pub(crate) fn start_perf_recording() -> Result<(), String> {
     if RECORDING.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -133,7 +133,7 @@ pub fn start_perf_recording() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn stop_perf_recording() -> Result<Option<String>, String> {
+pub(crate) fn stop_perf_recording() -> Result<Option<String>, String> {
     RECORDING.store(false, Ordering::Relaxed);
     let recorder = RECORDER
         .lock()
@@ -154,7 +154,7 @@ pub fn stop_perf_recording() -> Result<Option<String>, String> {
 // ── Performance storage ───────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Clone)]
-struct PerfSummary {
+pub(crate) struct PerfSummary {
     id: String,
     file_hash: String,
     score: f64,
@@ -164,7 +164,7 @@ struct PerfSummary {
 }
 
 #[derive(Serialize)]
-struct PerfDetail {
+pub(crate) struct PerfDetail {
     id: String,
     file_hash: String,
     score: f64,
@@ -355,7 +355,7 @@ fn decode_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
 // ── Save / list / read ────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn save_performance(
+pub(crate) async fn save_performance(
     file_hash: String,
     score: f64,
     played_at: i64,
@@ -434,7 +434,7 @@ fn save_performance_blocking(
 }
 
 #[tauri::command]
-pub fn list_performances() -> Result<Vec<PerfSummary>, String> {
+pub(crate) fn list_performances() -> Result<Vec<PerfSummary>, String> {
     let dir = performances_dir();
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -457,7 +457,7 @@ pub fn list_performances() -> Result<Vec<PerfSummary>, String> {
 }
 
 #[tauri::command]
-pub fn read_performance(id: String) -> Result<PerfDetail, String> {
+pub(crate) fn read_performance(id: String) -> Result<PerfDetail, String> {
     if id.contains("..") || id.contains('/') || id.contains('\\') {
         return Err("invalid performance id".into());
     }
