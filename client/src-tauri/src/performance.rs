@@ -172,6 +172,28 @@ pub(crate) struct PerfSummary {
     played_at: i64,
     duration_sec: f64,
     has_mixed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<PerfMetrics>,
+}
+
+/// Multi-dimensional metrics computed after the recording is archived.
+/// Mirrors the dimensions mainstream karaoke/scoring apps expose
+/// (notes hit, sang-along coverage, sharp/flat tendency, dynamic following).
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct PerfMetrics {
+    /// Total reference notes after segmentation (notes < 0.15 s excluded).
+    notes_total: usize,
+    /// Notes where the user sang at least half the duration within 1 st.
+    notes_hit: usize,
+    /// Share of reference-voiced time the user was also singing (0..1).
+    sang_along: f64,
+    /// Median folded signed deviation in cents (positive = sharp).
+    tendency_cents: f64,
+    /// Correlation between the user's loudness contour and the original
+    /// vocal stem's contour over paired 1 s windows (breath/dynamics proxy).
+    energy_corr: Option<f64>,
+    /// Raw loudness gap user vs stem in dB (negative = mic quieter).
+    energy_ratio_db: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -184,6 +206,7 @@ pub(crate) struct PerfDetail {
     frames: Vec<Vec<Option<f64>>>,
     mixed_path: Option<String>,
     vocal_path: Option<String>,
+    metrics: Option<PerfMetrics>,
 }
 
 fn performances_dir() -> PathBuf {
@@ -511,6 +534,211 @@ fn decode_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
+// ── Multi-dimensional metrics ─────────────────────────────────────────────
+
+fn semitone_of(hz: f64) -> f64 {
+    12.0 * (hz / 440.0).log2() + 69.0
+}
+
+fn snap_octave(d: f64) -> f64 {
+    let mut x = d % 12.0;
+    if x > 6.0 {
+        x -= 12.0;
+    }
+    if x < -6.0 {
+        x += 12.0;
+    }
+    x
+}
+
+fn median_of(values: &mut Vec<f64>) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[mid]
+    } else {
+        (values[mid - 1] + values[mid]) / 2.0
+    }
+}
+
+/// Segment the reference pitch track into notes and count how many the user
+/// sang (≥ half the note's duration voiced, median folded deviation ≤ 1 st).
+/// Notes shorter than 0.15 s are ignored (scoop-up artifacts, like OnKey).
+fn compute_note_metrics(
+    frames: &[Vec<Option<f64>>],
+) -> (usize, usize, f64, f64) {
+    // Collect (t, ref_st, user_st) for voiced-reference frames.
+    let voiced: Vec<(f64, f64, Option<f64>)> = frames
+        .iter()
+        .filter_map(|f| {
+            let t = *f.first()?;
+            let r = f.get(1).copied().flatten()?;
+            if r <= 0.0 {
+                return None;
+            }
+            Some((t, semitone_of(r), f.get(2).copied().flatten()))
+        })
+        .collect();
+
+    let mut ref_dt = 0.0;
+    let mut both_dt = 0.0;
+    let mut all_diffs: Vec<f64> = Vec::new();
+
+    // Note segmentation with hysteresis on frame-to-frame pitch jumps.
+    struct Note {
+        start: f64,
+        end: f64,
+        semis: Vec<f64>,
+        user_frames: usize,
+        user_total: usize,
+    }
+    let mut notes: Vec<Note> = Vec::new();
+    let mut cur: Option<Note> = None;
+    let mut prev_st: Option<f64> = None;
+    for w in voiced.windows(2) {
+        let (t0, r0, u0) = (w[0].0, w[0].1, w[0].2);
+        let (t1, r1, _) = (w[1].0, w[1].1, w[1].2);
+        let dt = (t1 - t0).clamp(0.0, 0.2);
+        ref_dt += dt;
+        if let Some(u) = u0 {
+            both_dt += dt;
+            if let Some(us) = u.filter(|x| *x > 0.0) {
+                all_diffs.push(snap_octave(semitone_of(us) - r0));
+            }
+        }
+
+        let jump = prev_st.map(|p| (r0 - p).abs()).unwrap_or(99.0);
+        match cur.as_mut() {
+            Some(note) if jump <= 1.2 => {
+                note.end = t1;
+                note.semis.push(r0);
+                note.user_total += 1;
+                if u0.map(|x| x > 0.0).unwrap_or(false) {
+                    note.user_frames += 1;
+                }
+            }
+            Some(_) | None => {
+                if let Some(finished) = cur.take() {
+                    notes.push(finished);
+                }
+                cur = Some(Note {
+                    start: t0,
+                    end: t1,
+                    semis: vec![r0],
+                    user_frames: u0.map(|x| x > 0.0).unwrap_or(false) as usize,
+                    user_total: 1,
+                });
+            }
+        }
+        prev_st = Some(r0);
+    }
+    if let Some(finished) = cur.take() {
+        notes.push(finished);
+    }
+
+    let total = notes.iter().filter(|n| n.end - n.start >= 0.15).count();
+    let hit = notes
+        .iter()
+        .filter(|n| n.end - n.start >= 0.15)
+        .filter(|n| {
+            let coverage = n.user_frames as f64 / n.user_total.max(1) as f64;
+            if coverage < 0.5 {
+                return false;
+            }
+            let center = median_of(&mut n.semis.clone());
+            // User frames within this note span, folded deviation from center.
+            let mut devs: Vec<f64> = Vec::new();
+            for f in frames {
+                if !f.first().map(|t| *t >= n.start && *t < n.end).unwrap_or(false) {
+                    continue;
+                }
+                if let Some(Some(u)) = f.get(2) {
+                    if *u > 0.0 {
+                        devs.push(snap_octave(semitone_of(*u) - center));
+                    }
+                }
+            }
+            if devs.is_empty() {
+                return false;
+            }
+            median_of(&mut devs).abs() <= 1.0
+        })
+        .count();
+
+    let sang_along = if ref_dt > 0.0 { both_dt / ref_dt } else { 0.0 };
+    let tendency = if all_diffs.is_empty() {
+        0.0
+    } else {
+        median_of(&mut all_diffs) * 100.0
+    };
+    (total, hit, sang_along, tendency)
+}
+
+/// Loudness contour correlation between the user recording and the original
+/// vocal stem, paired through the frame timeline (realTime ↔ playback t).
+fn compute_energy_metrics(
+    vocal_path: &std::path::Path,
+    stem_path: &std::path::Path,
+    frames: &[Vec<Option<f64>>],
+    rate: u32,
+) -> Option<(f64, f64)> {
+    let vocal = decode_wav_mono(vocal_path).ok()?;
+    let (stem, stem_rate) = decode_mp3_mono(stem_path).ok()?;
+    let stem = resample_linear(&stem, stem_rate, rate);
+    let rate_f = rate as f64;
+    let win = rate as usize;
+
+    let rms_at = |samples: &[f32], sec: f64| -> f64 {
+        let s = (sec * rate_f) as usize;
+        if s + win > samples.len() {
+            return 0.0;
+        }
+        let seg = &samples[s..s + win];
+        seg.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt() / win as f64
+    };
+
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for f in frames {
+        let real = f.get(4).copied().flatten()?;
+        let t = f.first().copied().flatten()?;
+        let u = rms_at(&vocal, real);
+        let s = rms_at(&stem, t);
+        if u > 1e-4 && s > 1e-4 {
+            pairs.push((20.0 * u.log10(), 20.0 * s.log10()));
+        }
+    }
+    if pairs.len() < 30 {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let (mut mu, mut ms) = (0.0, 0.0);
+    for (u, s) in &pairs {
+        mu += u;
+        ms += s;
+    }
+    mu /= n;
+    ms /= n;
+    let mut cov = 0.0;
+    let (mut vu, mut vs) = (0.0, 0.0);
+    for (u, s) in &pairs {
+        cov += (u - mu) * (s - ms);
+        vu += (u - mu) * (u - mu);
+        vs += (s - ms) * (s - ms);
+    }
+    let corr = if vu > 1e-9 && vs > 1e-9 {
+        cov / (vu.sqrt() * vs.sqrt())
+    } else {
+        0.0
+    };
+    // Median gap in dB between the two contours (loudness match proxy).
+    let mut gaps: Vec<f64> = pairs.iter().map(|(u, s)| u - s).collect();
+    let gap = median_of(&mut gaps);
+    Some((corr, gap))
+}
+
 // ── Save / list / read ────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -571,6 +799,19 @@ fn save_performance_blocking(
         .and_then(|f| f.first().and_then(|v| *v))
         .unwrap_or(0.0);
 
+    let (notes_total, notes_hit, sang_along, tendency_cents) = compute_note_metrics(&frames);
+    let energy = vocals_stem.as_deref().and_then(|stem| {
+        compute_energy_metrics(&vocal_dst, stem, &frames, read_wav_sample_rate(&vocal_dst))
+    });
+    let metrics = PerfMetrics {
+        notes_total,
+        notes_hit,
+        sang_along,
+        tendency_cents,
+        energy_corr: energy.map(|e| e.0),
+        energy_ratio_db: energy.map(|e| e.1),
+    };
+
     let summary = PerfSummary {
         id: id.clone(),
         file_hash: file_hash.clone(),
@@ -578,6 +819,7 @@ fn save_performance_blocking(
         played_at,
         duration_sec,
         has_mixed,
+        metrics: Some(metrics),
     };
     std::fs::write(
         summary_path(&dir, &id),
@@ -645,5 +887,6 @@ pub(crate) fn read_performance(id: String) -> Result<PerfDetail, String> {
         vocal_path: vocal
             .is_file()
             .then(|| vocal.to_string_lossy().into_owned()),
+        metrics: summary.metrics,
     })
 }

@@ -11,6 +11,15 @@ export type PerformanceSummary = {
 
 export type PerformanceFrame = [time: number, refHz: number | null, userHz: number | null, similarity: number, realTime?: number];
 
+export type PerformanceMetrics = {
+  notes_total: number;
+  notes_hit: number;
+  sang_along: number;
+  tendency_cents: number;
+  energy_corr: number | null;
+  energy_ratio_db: number | null;
+};
+
 export type PerformanceDetail = {
   id: string;
   file_hash: string;
@@ -20,6 +29,7 @@ export type PerformanceDetail = {
   frames: PerformanceFrame[];
   mixed_path: string | null;
   vocal_path: string | null;
+  metrics?: PerformanceMetrics | null;
 };
 
 export const listPerformances = async (): Promise<PerformanceSummary[]> => {

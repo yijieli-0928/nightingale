@@ -117,6 +117,18 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
   lines.push(`score: ${detail.score}`);
   lines.push(`duration_sec: ${detail.duration_sec}`);
   lines.push(`frames: ${frames.length}`);
+  const m = detail.metrics;
+  if (m) {
+    lines.push(`metrics_notes: ${m.notes_hit}/${m.notes_total}`);
+    lines.push(`metrics_sang_along: ${(m.sang_along * 100).toFixed(0)}%`);
+    lines.push(`metrics_tendency_cents: ${m.tendency_cents.toFixed(0)}`);
+    if (m.energy_corr != null) {
+      lines.push(`metrics_energy_corr: ${m.energy_corr.toFixed(2)}`);
+    }
+    if (m.energy_ratio_db != null) {
+      lines.push(`metrics_energy_ratio_db: ${m.energy_ratio_db.toFixed(1)}`);
+    }
+  }
   lines.push('local_reports_dir: D:\\K歌\\reports (AI 可读取 *_pitch.csv 获取逐帧数据+歌词)');
   lines.push('');
   lines.push('per_second: t,ref_st,user_st,diff_st,sim,flag');
@@ -270,6 +282,25 @@ export const PerformanceDetailDialog = ({ id, song, onClose }: PerformanceDetail
           {!isLoading && detail && (
             <div className="flex flex-col gap-4">
               <canvas ref={canvasRef} style={{ width: '100%', height: CANVAS_HEIGHT }} aria-hidden="true" />
+              {detail.metrics && (
+                <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  <span className="rounded-md border bg-muted/40 px-2 py-1">
+                    {t('profiles.performances.notesHit')}: {detail.metrics.notes_hit}/{detail.metrics.notes_total}
+                  </span>
+                  <span className="rounded-md border bg-muted/40 px-2 py-1">
+                    {t('profiles.performances.sangAlong')}: {(detail.metrics.sang_along * 100).toFixed(0)}%
+                  </span>
+                  <span className="rounded-md border bg-muted/40 px-2 py-1">
+                    {t('profiles.performances.tendency')}: {detail.metrics.tendency_cents > 0 ? '+' : ''}
+                    {detail.metrics.tendency_cents.toFixed(0)}¢
+                  </span>
+                  {detail.metrics.energy_corr != null && (
+                    <span className="rounded-md border bg-muted/40 px-2 py-1">
+                      {t('profiles.performances.energy')}: {(detail.metrics.energy_corr * 100).toFixed(0)}%
+                    </span>
+                  )}
+                </div>
+              )}
               {detail.mixed_path ? (
                 <div className="flex flex-col gap-1">
                   <p className="text-xs text-muted-foreground">
