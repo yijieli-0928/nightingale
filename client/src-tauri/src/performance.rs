@@ -112,8 +112,19 @@ fn read_wav_sample_rate(path: &std::path::Path) -> u32 {
 
 #[tauri::command]
 pub(crate) fn start_perf_recording() -> Result<(), String> {
+    // If a recording is already running (e.g. the user restarted the song and
+    // start() fired twice), the old take must NOT keep running: the front-end
+    // resets its startedAt clock, so a stale recording would leave the file
+    // axis ahead of the frame axis and shift every mixed vocal earlier.
+    // Finalize-and-discard the stale take, then start fresh.
     if RECORDING.load(Ordering::Relaxed) {
-        return Ok(());
+        if let Ok(mut guard) = RECORDER.lock() {
+            if let Some(stale) = guard.take() {
+                if let Ok(path) = wav_writer_finalize(stale) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
     }
     let dir = performances_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -282,6 +293,28 @@ fn normalize_peak(samples: &mut [f32]) {
     }
 }
 
+/// Mic level varies a lot between sessions (peak normalization alone leaves
+/// the vocal far quieter than the instrumental). Balance by RMS: bring the
+/// vocal mean level up to ~1.25x the instrumental's, capped to keep noise
+/// from blowing up.
+fn balance_against_instrumental(vocal: &mut [f32], inst: &[f32], rate: u32) {
+    let win = (rate as usize * 120).min(vocal.len()).min(inst.len());
+    if win == 0 {
+        return;
+    }
+    let vr = vocal[..win].iter().map(|s| *s as f64).map(|s| s * s).sum::<f64>() / win as f64;
+    let ir = inst[..win].iter().map(|s| *s as f64).map(|s| s * s).sum::<f64>() / win as f64;
+    let vr = vr.sqrt() as f32;
+    let ir = ir.sqrt() as f32;
+    if vr > 1e-4 && ir > 1e-4 {
+        let gain = ((ir * 1.25) / vr).clamp(1.0, 4.0);
+        tracing::info!("[performance] loudness balance: vocal_rms={vr:.4} inst_rms={ir:.4} gain={gain:.2}");
+        for s in vocal.iter_mut() {
+            *s *= gain;
+        }
+    }
+}
+
 fn write_wav_mono(path: &std::path::Path, samples: &[f32], rate: u32) -> Result<(), String> {
     let mut recorder = wav_writer_create(path.to_path_buf(), rate).map_err(|e| e.to_string())?;
     recorder
@@ -312,6 +345,7 @@ fn mix_with_instrumental(
     normalize_peak(&mut vocal);
     let (inst, inst_rate) = decode_mp3_mono(instrumental_path)?;
     let inst = resample_linear(&inst, inst_rate, rate);
+    balance_against_instrumental(&mut vocal, &inst, rate);
     let rate_f = rate as f64;
 
     // Re-align the vocal recording with the instrumental along the playback
