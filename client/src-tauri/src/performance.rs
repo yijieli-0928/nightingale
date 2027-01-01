@@ -293,22 +293,37 @@ fn normalize_peak(samples: &mut [f32]) {
     }
 }
 
-/// Mic level varies a lot between sessions (peak normalization alone leaves
-/// the vocal far quieter than the instrumental). Balance by RMS: bring the
-/// vocal mean level up to ~1.25x the instrumental's, capped to keep noise
-/// from blowing up.
-fn balance_against_instrumental(vocal: &mut [f32], inst: &[f32], rate: u32) {
-    let win = (rate as usize * 120).min(vocal.len()).min(inst.len());
-    if win == 0 {
-        return;
+/// Mean active loudness: RMS over 1 s windows, keeping only the louder half.
+/// Silence between phrases would otherwise drag the mean down and inflate
+/// the gain.
+fn active_rms(samples: &[f32], rate: u32) -> f32 {
+    let win = rate as usize;
+    if win == 0 || samples.len() < win {
+        return 0.0;
     }
-    let vr = vocal[..win].iter().map(|s| *s as f64).map(|s| s * s).sum::<f64>() / win as f64;
-    let ir = inst[..win].iter().map(|s| *s as f64).map(|s| s * s).sum::<f64>() / win as f64;
-    let vr = vr.sqrt() as f32;
-    let ir = ir.sqrt() as f32;
-    if vr > 1e-4 && ir > 1e-4 {
-        let gain = ((ir * 1.25) / vr).clamp(1.0, 4.0);
-        tracing::info!("[performance] loudness balance: vocal_rms={vr:.4} inst_rms={ir:.4} gain={gain:.2}");
+    let m = samples.len() / win;
+    let mut windows: Vec<f32> = (0..m)
+        .map(|i| {
+            let s = &samples[i * win..(i + 1) * win];
+            s.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt() as f32
+        })
+        .collect();
+    windows.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let kept = &windows[m / 2..];
+    kept.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt() as f32
+}
+
+/// Mic level varies a lot between sessions (peak normalization alone leaves
+/// the vocal far quieter than the mix). Match the user's active loudness to
+/// a reference: the original singer's vocal stem when available (like-for-
+/// like, scale 1.0), else the instrumental (scale 1.25 so vocals sit slightly
+/// above it). Gain capped to keep noise from blowing up.
+fn balance_vocal_loudness(vocal: &mut [f32], rate: u32, reference: &[f32], target_scale: f32) {
+    let vr = active_rms(vocal, rate);
+    let rr = active_rms(reference, rate);
+    if vr > 1e-4 && rr > 1e-4 {
+        let gain = ((rr * target_scale) / vr).clamp(1.0, 8.0);
+        tracing::info!("[performance] loudness balance: vocal_rms={vr:.4} ref_rms={rr:.4} gain={gain:.2}");
         for s in vocal.iter_mut() {
             *s *= gain;
         }
@@ -337,6 +352,7 @@ fn write_wav_mono(path: &std::path::Path, samples: &[f32], rate: u32) -> Result<
 fn mix_with_instrumental(
     vocal_path: &std::path::Path,
     instrumental_path: &std::path::Path,
+    vocals_stem_path: Option<&std::path::Path>,
     mixed_path: &std::path::Path,
     frames: &[Vec<Option<f64>>],
 ) -> Result<(), String> {
@@ -345,7 +361,13 @@ fn mix_with_instrumental(
     normalize_peak(&mut vocal);
     let (inst, inst_rate) = decode_mp3_mono(instrumental_path)?;
     let inst = resample_linear(&inst, inst_rate, rate);
-    balance_against_instrumental(&mut vocal, &inst, rate);
+    match vocals_stem_path.filter(|p| p.is_file()).map(decode_mp3_mono) {
+        Some(Ok((stem, stem_rate))) => {
+            let stem = resample_linear(&stem, stem_rate, rate);
+            balance_vocal_loudness(&mut vocal, rate, &stem, 1.0);
+        }
+        _ => balance_vocal_loudness(&mut vocal, rate, &inst, 1.25),
+    }
     let rate_f = rate as f64;
 
     // Re-align the vocal recording with the instrumental along the playback
@@ -534,9 +556,10 @@ fn save_performance_blocking(
     let mut has_mixed = false;
     let paths = app_core::get_audio_paths(&file_hash);
     let inst = PathBuf::from(&paths.instrumental);
+    let vocals_stem = paths.vocals.as_ref().map(PathBuf::from);
     if inst.is_file() {
         let mixed_dst = dir.join(format!("{id}_mixed.wav"));
-        if mix_with_instrumental(&vocal_dst, &inst, &mixed_dst, &frames).is_ok() {
+        if mix_with_instrumental(&vocal_dst, &inst, vocals_stem.as_deref(), &mixed_dst, &frames).is_ok() {
             has_mixed = true;
         } else {
             tracing::warn!("[performance] mixing failed for {id}");
