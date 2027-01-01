@@ -31,6 +31,11 @@ struct MicRecorder {
 
 static RECORDER: Mutex<Option<MicRecorder>> = Mutex::new(None);
 static LAST_RECORDING: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Wall-clock time (unix ms) when the FIRST microphone sample reached the
+/// current recording. The capture stream may only start flowing seconds
+/// after `start_perf_recording` created the WAV, so the file's sample axis
+/// is `wall − first_sample_wall`, NOT `wall − wav_creation`.
+static FIRST_SAMPLE_MS: AtomicI64 = AtomicI64::new(0);
 
 pub(crate) fn set_stream_rate(rate: u32) {
     STREAM_RATE.store(rate, Ordering::Relaxed);
@@ -38,6 +43,39 @@ pub(crate) fn set_stream_rate(rate: u32) {
 
 pub(crate) fn recording_enabled() -> bool {
     RECORDING.load(Ordering::Relaxed)
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Wall-clock offset between the frame time axis (column 4: absolute unix
+/// seconds in new archives, seconds-since-session-start in old ones) and the
+/// recording file's sample axis, which starts when the FIRST microphone
+/// sample arrived — potentially seconds after the session clock started
+/// (mic stream cold-start). Subtract this from column 4 to get a file
+/// position. `file_dur` is the recording duration in seconds.
+fn frame_axis_shift(frames: &[Vec<Option<f64>>], file_dur: f64) -> f64 {
+    let last = frames
+        .last()
+        .and_then(|f| f.get(4).copied().flatten())
+        .unwrap_or(0.0);
+    let absolute_axis = last > 1.0e7;
+    if absolute_axis {
+        let stamped = FIRST_SAMPLE_MS.load(Ordering::Relaxed);
+        if stamped > 0 {
+            stamped as f64 / 1000.0
+        } else {
+            // Fallback: assume recording stopped right at the last frame.
+            last - file_dur
+        }
+    } else {
+        // Legacy relative axis: estimate the offset the same way.
+        (last - file_dur).clamp(0.0, 15.0)
+    }
 }
 
 /// Called from the microphone input callback. Cheap no-op while not recording.
@@ -51,6 +89,12 @@ pub(crate) fn mic_tap(samples: &[f32]) {
     let Some(recorder) = guard.as_mut() else {
         return;
     };
+    if FIRST_SAMPLE_MS
+        .compare_exchange(0, now_unix_ms(), Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        // Already stamped for this session.
+    }
     for sample in samples {
         let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
         if recorder.file.write_all(&value.to_le_bytes()).is_ok() {
@@ -137,6 +181,7 @@ pub(crate) fn start_perf_recording() -> Result<(), String> {
         if stored == 0 { 48000 } else { stored }
     };
     let path = dir.join(format!("tmp_{millis}_vocals.wav"));
+    FIRST_SAMPLE_MS.store(0, Ordering::Relaxed);
     let recorder = wav_writer_create(path, rate).map_err(|e| e.to_string())?;
     *RECORDER.lock().map_err(|e| e.to_string())? = Some(recorder);
     RECORDING.store(true, Ordering::Relaxed);
@@ -407,11 +452,19 @@ fn mix_with_instrumental(
         return Err("not enough pitch frames to align mixing".into());
     }
     let uniform_dt = vocal.len() as f64 / rate_f / n as f64;
-    let real_t: Vec<f64> = if frames.iter().all(|f| f.len() >= 5 && f[4].is_some()) {
+    let file_dur = vocal.len() as f64 / rate_f;
+    let mut real_t: Vec<f64> = if frames.iter().all(|f| f.len() >= 5 && f[4].is_some()) {
         frames.iter().map(|f| f[4].unwrap()).collect()
     } else {
         (0..n).map(|i| i as f64 * uniform_dt).collect()
     };
+
+    // Shift the frame axis onto the file axis (see frame_axis_shift) so every
+    // downstream mapping (segments, tail) works on file positions.
+    let shift = frame_axis_shift(frames, file_dur);
+    for v in real_t.iter_mut() {
+        *v -= shift;
+    }
 
     let mut out = vec![0.0f32; vocal.len().max(inst.len())];
 
@@ -454,10 +507,19 @@ fn mix_with_instrumental(
     }
 
     for (s, e) in &segs {
-        let t_s = frames[*s][0].unwrap_or(0.0);
+        let mut t_s = frames[*s][0].unwrap_or(0.0);
         let t_e = frames[*e][0].unwrap_or(t_s);
-        let r_s = real_t[*s];
+        let mut r_s = real_t[*s];
         let r_e = real_t[*e];
+        if r_e <= 0.0 {
+            continue;
+        }
+        if r_s < 0.0 {
+            // Part of this segment predates the first recorded sample: drop
+            // that part by advancing both axes to the file start.
+            t_s += -r_s;
+            r_s = 0.0;
+        }
         if t_e <= t_s || r_e <= r_s {
             continue;
         }
@@ -485,12 +547,14 @@ fn mix_with_instrumental(
     // Tail after the last frame (post-song stop): place as-is.
     let rl = real_t[n - 1];
     let tl = frames[n - 1][0].unwrap_or(0.0);
-    let sa = (rl * rate_f) as usize;
-    let da = (tl * rate_f) as usize;
-    let seg = vocal.len().saturating_sub(sa).min(out.len().saturating_sub(da));
-    if seg > 0 && da < out.len() {
-        for j in 0..seg {
-            out[da + j] += vocal[sa + j] * VOCAL_GAIN;
+    if rl >= 0.0 {
+        let sa = (rl * rate_f) as usize;
+        let da = (tl * rate_f) as usize;
+        let seg = vocal.len().saturating_sub(sa).min(out.len().saturating_sub(da));
+        if seg > 0 && da < out.len() {
+            for j in 0..seg {
+                out[da + j] += vocal[sa + j] * VOCAL_GAIN;
+            }
         }
     }
 
@@ -688,12 +752,14 @@ fn compute_energy_metrics(
     let vocal = decode_wav_mono(vocal_path).ok()?;
     let (stem, stem_rate) = decode_mp3_mono(stem_path).ok()?;
     let stem = resample_linear(&stem, stem_rate, rate);
+
     let rate_f = rate as f64;
     let win = rate as usize;
+    let shift = frame_axis_shift(frames, vocal.len() as f64 / rate_f);
 
     let rms_at = |samples: &[f32], sec: f64| -> f64 {
         let s = (sec * rate_f) as usize;
-        if s + win > samples.len() {
+        if s + win > samples.len() || s >= samples.len() {
             return 0.0;
         }
         let seg = &samples[s..s + win];
@@ -704,7 +770,11 @@ fn compute_energy_metrics(
     for f in frames {
         let real = f.get(4).copied().flatten()?;
         let t = f.first().copied().flatten()?;
-        let u = rms_at(&vocal, real);
+        let file_pos = real - shift;
+        if file_pos < 0.0 {
+            continue;
+        }
+        let u = rms_at(&vocal, file_pos);
         let s = rms_at(&stem, t);
         if u > 1e-4 && s > 1e-4 {
             pairs.push((20.0 * u.log10(), 20.0 * s.log10()));

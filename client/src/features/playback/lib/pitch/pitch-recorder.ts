@@ -68,10 +68,11 @@ export const pitchRecorder = {
       refHz === null ? null : Number(refHz.toFixed(2)),
       userHz === null ? null : Number(userHz.toFixed(2)),
       Number(similarity.toFixed(4)),
-      // Real elapsed time since recording start. Playback time (col 0) jumps
-      // when the user seeks; this column keeps the recording axis stable so
-      // the archive mixer can re-align vocal audio after seek backs.
-      Number(((Date.now() - startedAt) / 1000).toFixed(3)),
+      // Wall-clock time (unix seconds). Playback time (col 0) jumps when the
+      // user seeks, and session-relative clocks drift apart from the actual
+      // recording file start (mic stream cold-start), so the archive mixer
+      // aligns against the absolute clock instead.
+      Number((Date.now() / 1000).toFixed(3)),
     ]);
   },
 
