@@ -574,7 +574,7 @@ fn compute_note_metrics(
     let voiced: Vec<(f64, f64, Option<f64>)> = frames
         .iter()
         .filter_map(|f| {
-            let t = *f.first()?;
+            let t = (*f.first()?)?;
             let r = f.get(1).copied().flatten()?;
             if r <= 0.0 {
                 return None;
@@ -605,8 +605,8 @@ fn compute_note_metrics(
         ref_dt += dt;
         if let Some(u) = u0 {
             both_dt += dt;
-            if let Some(us) = u.filter(|x| *x > 0.0) {
-                all_diffs.push(snap_octave(semitone_of(us) - r0));
+            if u > 0.0 {
+                all_diffs.push(snap_octave(semitone_of(u) - r0));
             }
         }
 
@@ -652,7 +652,7 @@ fn compute_note_metrics(
             // User frames within this note span, folded deviation from center.
             let mut devs: Vec<f64> = Vec::new();
             for f in frames {
-                if !f.first().map(|t| *t >= n.start && *t < n.end).unwrap_or(false) {
+                if !f.first().and_then(|t| *t).map(|t| t >= n.start && t < n.end).unwrap_or(false) {
                     continue;
                 }
                 if let Some(Some(u)) = f.get(2) {
