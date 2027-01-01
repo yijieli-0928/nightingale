@@ -335,51 +335,74 @@ fn mix_with_instrumental(
     };
 
     let mut out = vec![0.0f32; vocal.len().max(inst.len())];
-    let add_src_to_dst = |src: &[f32], da: usize, db: usize, out: &mut [f32]| {
-        let db = db.min(out.len());
-        if db <= da || src.len() < 2 {
-            return;
-        }
-        let dl = db - da;
-        for j in 0..dl {
-            let p = j as f64 / dl as f64 * (src.len() - 1) as f64;
-            let i0 = p as usize;
-            let i1 = (i0 + 1).min(src.len() - 1);
-            let frac = (p - i0 as f64) as f32;
-            out[da + j] += (src[i0] * (1.0 - frac) + src[i1] * frac) * VOCAL_GAIN;
-        }
-    };
 
+    // Build continuous segments between seek boundaries. Within a segment the
+    // playback axis advances at 1x, so the whole segment is re-sampled with a
+    // SINGLE stable ratio (real span / played span, ~1.0). Re-sampling per
+    // frame instead would stretch each ~40 ms slice by a jittering ratio
+    // (realTime comes from the wall clock) and audibly destroys the vocal.
+    let mut seg_start = 0usize;
+    let mut segs: Vec<(usize, usize)> = Vec::new();
     for i in 0..n - 1 {
-        let r0 = real_t[i];
-        let r1 = real_t[i + 1];
         let t0 = frames[i][0].unwrap_or(0.0);
         let t1 = frames[i + 1][0].unwrap_or(t0);
-        if t1 < t0 - 0.2 {
-            // Seek back: the user redid this passage. Drop the previous take
-            // and let the re-sung frames fill [t1, ...) afterwards.
-            let a = (t1 * rate_f) as usize;
-            let b = ((t0 * rate_f) as usize).min(out.len());
-            if a < b {
-                for s in &mut out[a..b] {
-                    *s = 0.0;
-                }
-            }
-            continue;
+        if t1 < t0 - 0.2 || t1 - t0 > 1.0 {
+            segs.push((seg_start, i + 1));
+            seg_start = i + 1;
         }
-        if t1 - t0 > 1.0 {
-            // Forward seek: the passage was skipped, drop the vocal.
-            continue;
-        }
-        let sa = (r0 * rate_f) as usize;
-        let sb = ((r1 * rate_f) as usize).min(vocal.len());
-        let da = (t0 * rate_f) as usize;
-        let db = (t1 * rate_f) as usize;
-        if sb <= sa {
-            continue;
-        }
-        add_src_to_dst(&vocal[sa..sb], da, db, &mut out);
     }
+    segs.push((seg_start, n - 1));
+
+    // Seek-back: drop the superseded take in [t1, t0). Forward seek: drop any
+    // vocal previously written in [t0, t1) (the passage was skipped).
+    for i in 0..n - 1 {
+        let t0 = frames[i][0].unwrap_or(0.0);
+        let t1 = frames[i + 1][0].unwrap_or(t0);
+        let (a, b) = if t1 < t0 - 0.2 {
+            (t1, t0)
+        } else if t1 - t0 > 1.0 {
+            (t0, t1)
+        } else {
+            continue;
+        };
+        let a = (a * rate_f) as usize;
+        let b = ((b * rate_f) as usize).min(out.len());
+        if a < b {
+            for s in &mut out[a..b] {
+                *s = 0.0;
+            }
+        }
+    }
+
+    for (s, e) in &segs {
+        let t_s = frames[*s][0].unwrap_or(0.0);
+        let t_e = frames[*e][0].unwrap_or(t_s);
+        let r_s = real_t[*s];
+        let r_e = real_t[*e];
+        if t_e <= t_s || r_e <= r_s {
+            continue;
+        }
+        let da = (t_s * rate_f) as usize;
+        let dst_len = ((t_e - t_s) * rate_f) as usize;
+        let sa = (r_s * rate_f) as usize;
+        let src_len = (((r_e - r_s) * rate_f) as usize)
+            .min(vocal.len().saturating_sub(sa));
+        if dst_len == 0 || src_len < 2 {
+            continue;
+        }
+        for j in 0..dst_len {
+            let idx = da + j;
+            if idx >= out.len() {
+                break;
+            }
+            let p = j as f64 / dst_len as f64 * (src_len - 1) as f64;
+            let i0 = p as usize;
+            let i1 = (i0 + 1).min(src_len - 1);
+            let frac = (p - i0 as f64) as f32;
+            out[idx] += (vocal[sa + i0] * (1.0 - frac) + vocal[sa + i1] * frac) * VOCAL_GAIN;
+        }
+    }
+
     // Tail after the last frame (post-song stop): place as-is.
     let rl = real_t[n - 1];
     let tl = frames[n - 1][0].unwrap_or(0.0);
