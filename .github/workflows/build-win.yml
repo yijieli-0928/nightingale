@@ -63,7 +63,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: karaoke-latest
-          name: 卡拉 OK 定制版（持续更新）
+          name: Nightingale 增强版（持续更新）
           body: |
             Windows x64 安装包，每次构建成功自动覆盖更新。
             改动说明见仓库 README 顶部。
