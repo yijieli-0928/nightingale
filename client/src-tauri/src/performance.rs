@@ -426,59 +426,71 @@ fn balance_vocal_loudness(vocal: &mut [f32], rate: u32, reference: &[f32], targe
     }
 }
 
-/// Phrases = spans where the reference pitch is voiced. Gaps up to 2 s are
-/// merged (breath pauses inside a held melody line), spans shorter than 1 s
-/// are dropped, and spans where the user sang less than a quarter of the
-/// frames are skipped (redo takes already folded into the mapped vocal, but
-/// skipped passages must not drive a gain).
-fn phrase_spans(frames: &[Vec<Option<f64>>]) -> Vec<(f64, f64)> {
-    let mut spans: Vec<(f64, f64, usize, usize)> = Vec::new();
-    let mut cur: Option<(f64, f64, usize, usize)> = None;
-    for f in frames {
-        let t = f[0].unwrap_or(0.0);
-        let ref_on = f.get(1).copied().flatten().unwrap_or(0.0) > 0.0;
-        let user_on = f.get(2).copied().flatten().unwrap_or(0.0) > 0.0;
-        match (&mut cur, ref_on) {
-            (Some(c), true) => {
-                c.1 = t;
-                c.2 += 1;
-                c.3 += user_on as usize;
+/// Loudness windows: the app's own timed lyrics (same timeline as playback)
+/// give true per-line spans. Falls back to fixed 30 s windows when no
+/// transcript is available.
+fn loudness_windows(file_hash: &str, duration: f64) -> Vec<(f64, f64)> {
+    if let Ok(value) = app_core::load_transcript(file_hash) {
+        if let Some(segs) = value.get("segments").and_then(|v| v.as_array()) {
+            let mut spans: Vec<(f64, f64)> = segs
+                .iter()
+                .filter_map(|s| {
+                    let a = s.get("start")?.as_f64()?;
+                    let b = s.get("end")?.as_f64()?;
+                    (b - a >= 1.0).then_some((a, b))
+                })
+                .collect();
+            if !spans.is_empty() {
+                spans
+                    .sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+                return spans;
             }
-            (Some(c), false) => {
-                if t - c.1 > 2.0 {
-                    spans.push(*c);
-                    cur = None;
-                }
-            }
-            (None, true) => cur = Some((t, t, 1, user_on as usize)),
-            (None, false) => {}
         }
     }
-    if let Some(c) = cur {
-        spans.push(c);
+    let mut spans = Vec::new();
+    let mut t = 0.0;
+    while t < duration {
+        spans.push((t, (t + 30.0).min(duration)));
+        t += 30.0;
     }
     spans
-        .into_iter()
-        .filter(|c| c.1 - c.0 >= 1.0 && c.3 * 4 >= c.2)
-        .map(|c| (c.0, c.1))
-        .collect()
 }
 
-/// Per-phrase loudness matching: each phrase gets its own gain so that quiet
-/// low passages and loud chorus lines both sit at the original singer's
-/// level. Transitions happen inside inter-phrase pauses and are additionally
-/// smoothed by a ~1 s moving average over a 100 ms gain grid, so no step is
-/// ever audible even when a phrase boundary lands mid-note.
+/// Fraction of frames inside [s, e] where the user's pitch was detected —
+/// guards against driving a gain from a passage the user skipped.
+fn user_voiced_ratio(frames: &[Vec<Option<f64>>], s: f64, e: f64) -> f64 {
+    let (mut total, mut on) = (0usize, 0usize);
+    for f in frames {
+        let t = f[0].unwrap_or(0.0);
+        if t >= s && t <= e {
+            total += 1;
+            if f.get(2).copied().flatten().unwrap_or(0.0) > 0.0 {
+                on += 1;
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        on as f64 / total as f64
+    }
+}
+
+/// Per-line loudness matching: each lyric line gets its own gain so quiet low
+/// passages and loud chorus lines both sit at the original singer's level.
+/// Transitions happen inside inter-line pauses and are additionally smoothed
+/// by a ~1 s moving average over a 100 ms gain grid, so no step is audible
+/// even when a line boundary lands mid-note.
 fn apply_windowed_loudness(
     out: &mut [f32],
     rate: u32,
     reference: &[f32],
     ref_scale: f32,
     baseline: f32,
+    windows: &[(f64, f64)],
     frames: &[Vec<Option<f64>>],
 ) {
-    let phrases = phrase_spans(frames);
-    if phrases.is_empty() || out.is_empty() {
+    if windows.is_empty() || out.is_empty() {
         return;
     }
     let block = ((rate as f64) * 0.1) as usize; // 100 ms gain grid
@@ -489,7 +501,10 @@ fn apply_windowed_loudness(
     let mut grid = vec![baseline; nb];
     let mut applied = 0usize;
     let (mut gmin, mut gmax) = (f32::INFINITY, f32::NEG_INFINITY);
-    for (s, e) in &phrases {
+    for (s, e) in windows {
+        if user_voiced_ratio(frames, *s, *e) < 0.25 {
+            continue;
+        }
         let a = ((*s * rate as f64) as usize).min(out.len());
         let b = ((*e * rate as f64) as usize).min(out.len()).min(reference.len());
         if b <= a {
@@ -538,11 +553,11 @@ fn apply_windowed_loudness(
         *s *= smooth[i0] * (1.0 - fr) + smooth[i1] * fr;
     }
     tracing::info!(
-        "[performance] windowed loudness: phrases={} applied={} baseline={baseline:.2} gains {}..{:.2}",
-        phrases.len(),
+        "[performance] windowed loudness: windows={} applied={} baseline={baseline:.2} gains {:.2}..{:.2}",
+        windows.len(),
         applied,
-        if applied > 0 { gmin } else { 1.0 },
-        if applied > 0 { gmax } else { 1.0 }
+        gmin,
+        gmax
     );
 }
 
@@ -571,6 +586,7 @@ fn mix_with_instrumental(
     vocals_stem_path: Option<&std::path::Path>,
     mixed_path: &std::path::Path,
     frames: &[Vec<Option<f64>>],
+    file_hash: &str,
 ) -> Result<(), String> {
     let rate = read_wav_sample_rate(vocal_path);
     let mut vocal = decode_wav_mono(vocal_path)?;
@@ -714,10 +730,12 @@ fn mix_with_instrumental(
         }
     }
 
-    // Per-phrase loudness curve on the mapped vocal (song-time axis), then
+    // Per-line loudness curve on the mapped vocal (song-time axis), then
     // mix the instrumental underneath.
     if let Some(stem) = &stem_ref {
-        apply_windowed_loudness(&mut out, rate, stem, 1.0, baseline, frames);
+        let duration = out.len() as f64 / rate as f64;
+        let windows = loudness_windows(file_hash, duration);
+        apply_windowed_loudness(&mut out, rate, stem, 1.0, baseline, &windows, frames);
     }
 
     for i in 0..out.len() {
@@ -1019,7 +1037,7 @@ fn save_performance_blocking(
     let vocals_stem = paths.vocals.as_ref().map(PathBuf::from);
     if inst.is_file() {
         let mixed_dst = dir.join(format!("{id}_mixed.wav"));
-        if mix_with_instrumental(&vocal_dst, &inst, vocals_stem.as_deref(), &mixed_dst, &frames).is_ok() {
+        if mix_with_instrumental(&vocal_dst, &inst, vocals_stem.as_deref(), &mixed_dst, &frames, &file_hash).is_ok() {
             has_mixed = true;
         } else {
             tracing::warn!("[performance] mixing failed for {id}");
