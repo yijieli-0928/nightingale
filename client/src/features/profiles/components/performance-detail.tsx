@@ -450,7 +450,7 @@ export const PerformanceDetailDialog = ({ id, song, onClose }: PerformanceDetail
     };
   }, [detail]);
 
-  const seekFromMinimap = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const seekFromMinimap = (e: MouseEvent<HTMLCanvasElement>) => {
     const a = audioRef.current;
     if (!a || !detail || !e.currentTarget.clientWidth) {
       return;
