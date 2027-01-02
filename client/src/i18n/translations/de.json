@@ -469,6 +469,7 @@
   "profiles.performances.notesHit": "Getroffene Noten",
   "profiles.performances.sangAlong": "Mitsingen",
   "profiles.performances.tendency": "Tendenz",
+  "profiles.performances.lineStat": "Treffer {{hit}}% · mittlere Abweichung {{diff}} HT",
   "profiles.select.areYouSure": "Bist du sicher?",
   "profiles.select.createNew": "Neu erstellen",
   "profiles.select.no": "Nein",

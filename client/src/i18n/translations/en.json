@@ -469,6 +469,7 @@
   "profiles.performances.notesHit": "Notes hit",
   "profiles.performances.sangAlong": "Sang along",
   "profiles.performances.tendency": "Tendency",
+  "profiles.performances.lineStat": "Hit {{hit}}% · mean offset {{diff}} st",
   "profiles.select.areYouSure": "Are you sure?",
   "profiles.select.createNew": "Create New",
   "profiles.select.no": "No",

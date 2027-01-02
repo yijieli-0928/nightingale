@@ -469,6 +469,7 @@
   "profiles.performances.notesHit": "音符命中",
   "profiles.performances.sangAlong": "跟唱率",
   "profiles.performances.tendency": "音分倾向",
+  "profiles.performances.lineStat": "命中 {{hit}}% · 平均偏差 {{diff}} 半音",
   "profiles.select.areYouSure": "确定吗？",
   "profiles.select.createNew": "新建",
   "profiles.select.no": "否",
