@@ -23,7 +23,7 @@
   <a href="https://discord.gg/68Vgng9vYp">Discord</a>
 </p>
 
-> **中文卡拉 OK 定制版（Fork）** — 本仓库是 [rzru/nightingale](https://github.com/rzru/nightingale) 的个人定制分支。
+> **Nightingale 增强版（Fork）** — 本仓库是 [rzru/nightingale](https://github.com/rzru/nightingale) 的个人定制分支。
 >
 > 原版唱完一首歌，留下的只有分数和排行榜——录音没有保存，也没法重听。这个分支补上了一整套**演唱复盘**：
 >
@@ -35,7 +35,9 @@
 >
 > 唱歌、评分、歌词这些核心体验全部来自上游，本分支只在上游没有的方向上做增量。
 >
-> **下载**：[Releases · karaoke-latest](https://github.com/yijieli-0928/nightingale/releases/tag/karaoke-latest)（Windows x64 安装包，每次构建自动更新）。仅供个人学习使用，歌曲音频请自行准备并遵守版权。
+> **下载**（Windows x64，点击直接下载，每次构建自动更新）：
+> [Nightingale_1.5.0_x64-setup.exe](https://github.com/yijieli-0928/nightingale/releases/download/karaoke-latest/Nightingale_1.5.0_x64-setup.exe)
+> 仅供个人学习使用，歌曲音频请自行准备并遵守版权。
 
 ---
 
