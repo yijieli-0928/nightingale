@@ -23,6 +23,17 @@
   <a href="https://discord.gg/68Vgng9vYp">Discord</a>
 </p>
 
+> **中文卡拉 OK 定制版（Fork）** — 本仓库是 [rzru/nightingale](https://github.com/rzru/nightingale) 的个人定制分支，针对中文歌曲卡拉 OK 场景做了以下迭代：
+>
+> - **歌词时间轴导入**：本地 LRC / 转写数据载入逐句歌词，演唱与复盘共用同一时间轴
+> - **四维评分**：音符命中、跟唱率、音分倾向、气息动态，存档自动计算
+> - **逐句响度均衡**：混音按歌词句逐句比对录音与原唱 stem 响度，句间平滑过渡
+> - **回放对齐修复**：录音文件轴与评分轴按首样本墙钟对齐，人声不再错位
+> - **跟播音高图复盘**：回放时音高曲线跟随播放滚动，附当前句命中率统计
+> - **AI 复盘导出**：一键复制带歌词的结构化复盘数据
+>
+> **下载**：[Releases · karaoke-latest](https://github.com/yijieli-0928/nightingale/releases/tag/karaoke-latest)（Windows x64 安装包，每次构建自动更新）。仅供个人学习使用，歌曲音频请自行准备并遵守版权。
+
 ---
 
 Nightingale turns music you already have into karaoke. It can separate lead vocals, find or produce word-timed lyrics, and play tracks with synchronized highlighting, pitch scoring, key and tempo controls, multiplayer, and dynamic backgrounds. Use the native desktop app on Linux, macOS, or Windows, or run the same experience as a self-hosted web app.
