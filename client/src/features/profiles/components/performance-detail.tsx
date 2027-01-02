@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 
 import { readPerformance, type PerformanceDetail, type PerformanceFrame } from '@/bridge/performance';
 import { convertFileSrc } from '@/bridge/media';
+import { loadTranscript } from '@/bridge/playback';
 import { formatDate, t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import {
@@ -15,6 +16,7 @@ import {
   DialogTitle,
 } from '@/shared/components/ui/dialog';
 import type { Song } from '@/types/Song';
+import type { Segment } from '@/types/Transcript';
 
 const CANVAS_HEIGHT = 200;
 
@@ -105,7 +107,11 @@ function drawOverview(canvas: HTMLCanvasElement, frames: PerformanceFrame[]): vo
   drawLine(2, 'rgba(249,115,22,0.95)', 1.6); // user
 }
 
-function buildReviewText(detail: PerformanceDetail, song?: Song): string {
+function buildReviewText(
+  detail: PerformanceDetail,
+  song?: Song,
+  segments?: Segment[],
+): string {
   const frames = detail.frames;
   const lines: string[] = [
     'NIGHTINGALE-REVIEW v1',
@@ -130,8 +136,12 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
     }
   }
   lines.push('local_reports_dir: D:\\K歌\\reports (AI 可读取 *_pitch.csv 获取逐帧数据+歌词)');
+  lines.push(`lyrics_loaded: ${segments?.length ?? 0}`);
   lines.push('');
-  lines.push('per_second: t,ref_st,user_st,diff_st,sim,flag');
+  lines.push('per_second: t,ref_st,user_st,diff_st,sim,flag,lyric');
+
+  const lyricAt = (t: number): string =>
+    segments?.find((s) => t >= s.start - 0.1 && t <= s.end + 0.1)?.text ?? '';
 
   const bins = new Map<number, PerformanceFrame[]>();
   for (const frame of frames) {
@@ -168,7 +178,7 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
     });
     const sims = group.flatMap((f) => (f[3] > 0 ? [f[3]] : []));
     if (diffs.length === 0) {
-      lines.push(`${bin},,,,none`);
+      lines.push(`${bin},,,,none,,${lyricAt(bin + 0.5)}`);
       continue;
     }
     const diff = mean(diffs);
@@ -176,13 +186,13 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
     const ref = refs.length > 0 ? median(refs).toFixed(1) : '';
     const user = users.length > 0 ? median(users).toFixed(1) : '';
     lines.push(
-      `${bin},${ref},${user},${diff.toFixed(2)},${mean(sims).toFixed(2)},${flag}`,
+      `${bin},${ref},${user},${diff.toFixed(2)},${mean(sims).toFixed(2)},${flag},${lyricAt(bin + 0.5)}`,
     );
   }
 
   // Worst 2-second windows by absolute pitch deviation.
   lines.push('');
-  lines.push('worst_segments: start_sec,end_sec,mean_abs_diff_st');
+  lines.push('worst_segments: start_sec,end_sec,mean_abs_diff_st,lyric');
   const windowSec = 2;
   const step = 1;
   const windows: { start: number; end: number; score: number }[] = [];
@@ -209,8 +219,33 @@ function buildReviewText(detail: PerformanceDetail, song?: Song): string {
     .toSorted((a, b) => b.score - a.score)
     .slice(0, 10)
     .forEach((w) => {
-      lines.push(`${w.start},${w.end},${w.score.toFixed(2)}`);
+      lines.push(
+        `${w.start},${w.end},${w.score.toFixed(2)},${lyricAt((w.start + w.end) / 2)}`,
+      );
     });
+
+  // Per-lyric-line accuracy, using the app's own timed lyrics (same timeline as playback).
+  if (segments && segments.length > 0) {
+    lines.push('');
+    lines.push('per_lyric: start_sec,end_sec,hit_rate,mean_diff_st,lyric');
+    const sorted = [...segments].toSorted((a, b) => a.start - b.start);
+    for (const seg of sorted) {
+      const diffs = frames
+        .filter((f) => f[0] >= seg.start - 0.1 && f[0] <= seg.end + 0.1)
+        .flatMap((f) => {
+          const rs = freqToSemitone(f[1]);
+          const us = freqToSemitone(f[2]);
+          return rs !== null && us !== null ? [snapOctave(us - rs)] : [];
+        });
+      if (diffs.length === 0) {
+        continue;
+      }
+      const hitRate = diffs.filter((d) => Math.abs(d) <= 1).length / diffs.length;
+      lines.push(
+        `${seg.start.toFixed(1)},${seg.end.toFixed(1)},${(hitRate * 100).toFixed(0)}%,${mean(diffs).toFixed(2)},${seg.text}`,
+      );
+    }
+  }
 
   return lines.join('\n');
 }
@@ -240,7 +275,14 @@ export const PerformanceDetailDialog = ({ id, song, onClose }: PerformanceDetail
     if (!detail) {
       return;
     }
-    const text = buildReviewText(detail, song);
+    let segments: Segment[] | undefined;
+    try {
+      const transcript = await loadTranscript(detail.file_hash);
+      segments = transcript.segments;
+    } catch {
+      // Timed lyrics are optional; the review export still works without them.
+    }
+    const text = buildReviewText(detail, song, segments);
     try {
       await navigator.clipboard.writeText(text);
       toast.success(t('profiles.performances.copied'));
