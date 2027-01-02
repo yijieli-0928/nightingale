@@ -69,6 +69,7 @@ jobs:
             改动说明见仓库 README 顶部。
             仅供个人学习使用；歌曲音频请自行准备并遵守版权。
           files: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             client/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           overwrite_files: true
           make_latest: true
