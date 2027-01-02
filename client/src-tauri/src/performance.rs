@@ -381,21 +381,169 @@ fn active_rms(samples: &[f32], rate: u32) -> f32 {
     kept.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt() as f32
 }
 
+/// Plain RMS over a sample range.
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let energy = samples
+        .iter()
+        .map(|x| (*x as f64) * (*x as f64))
+        .sum::<f64>()
+        / samples.len() as f64;
+    energy.sqrt() as f32
+}
+
+/// Global gain matching the user's active loudness to a reference track.
+/// Unlike `balance_vocal_loudness` this does not mutate the vocal; the gain is
+/// used as the baseline of the per-phrase loudness curve.
+fn loudness_gain(vocal: &[f32], rate: u32, reference: &[f32], target_scale: f32) -> f32 {
+    let vr = active_rms(vocal, rate);
+    let rr = active_rms(reference, rate);
+    if vr > 1e-4 && rr > 1e-4 {
+        ((rr * target_scale) / vr).clamp(1.0, 8.0)
+    } else {
+        1.0
+    }
+}
+
 /// Mic level varies a lot between sessions (peak normalization alone leaves
 /// the vocal far quieter than the mix). Match the user's active loudness to
 /// a reference: the original singer's vocal stem when available (like-for-
 /// like, scale 1.0), else the instrumental (scale 1.25 so vocals sit slightly
 /// above it). Gain capped to keep noise from blowing up.
 fn balance_vocal_loudness(vocal: &mut [f32], rate: u32, reference: &[f32], target_scale: f32) {
-    let vr = active_rms(vocal, rate);
-    let rr = active_rms(reference, rate);
-    if vr > 1e-4 && rr > 1e-4 {
-        let gain = ((rr * target_scale) / vr).clamp(1.0, 8.0);
-        tracing::info!("[performance] loudness balance: vocal_rms={vr:.4} ref_rms={rr:.4} gain={gain:.2}");
+    let gain = loudness_gain(vocal, rate, reference, target_scale);
+    if gain != 1.0 {
+        let vr = active_rms(vocal, rate);
+        let rr = active_rms(reference, rate);
+        tracing::info!(
+            "[performance] loudness balance: vocal_rms={vr:.4} ref_rms={rr:.4} gain={gain:.2}"
+        );
         for s in vocal.iter_mut() {
             *s *= gain;
         }
     }
+}
+
+/// Phrases = spans where the reference pitch is voiced. Gaps up to 2 s are
+/// merged (breath pauses inside a held melody line), spans shorter than 1 s
+/// are dropped, and spans where the user sang less than a quarter of the
+/// frames are skipped (redo takes already folded into the mapped vocal, but
+/// skipped passages must not drive a gain).
+fn phrase_spans(frames: &[Vec<Option<f64>>]) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64, usize, usize)> = Vec::new();
+    let mut cur: Option<(f64, f64, usize, usize)> = None;
+    for f in frames {
+        let t = f[0].unwrap_or(0.0);
+        let ref_on = f.get(1).copied().flatten().unwrap_or(0.0) > 0.0;
+        let user_on = f.get(2).copied().flatten().unwrap_or(0.0) > 0.0;
+        match (&mut cur, ref_on) {
+            (Some(c), true) => {
+                c.1 = t;
+                c.2 += 1;
+                c.3 += user_on as usize;
+            }
+            (Some(c), false) => {
+                if t - c.1 > 2.0 {
+                    spans.push(*c);
+                    cur = None;
+                }
+            }
+            (None, true) => cur = Some((t, t, 1, user_on as usize)),
+            (None, false) => {}
+        }
+    }
+    if let Some(c) = cur {
+        spans.push(c);
+    }
+    spans
+        .into_iter()
+        .filter(|c| c.1 - c.0 >= 1.0 && c.3 * 4 >= c.2)
+        .map(|c| (c.0, c.1))
+        .collect()
+}
+
+/// Per-phrase loudness matching: each phrase gets its own gain so that quiet
+/// low passages and loud chorus lines both sit at the original singer's
+/// level. Transitions happen inside inter-phrase pauses and are additionally
+/// smoothed by a ~1 s moving average over a 100 ms gain grid, so no step is
+/// ever audible even when a phrase boundary lands mid-note.
+fn apply_windowed_loudness(
+    out: &mut [f32],
+    rate: u32,
+    reference: &[f32],
+    ref_scale: f32,
+    baseline: f32,
+    frames: &[Vec<Option<f64>>],
+) {
+    let phrases = phrase_spans(frames);
+    if phrases.is_empty() || out.is_empty() {
+        return;
+    }
+    let block = ((rate as f64) * 0.1) as usize; // 100 ms gain grid
+    if block == 0 {
+        return;
+    }
+    let nb = out.len() / block + 1;
+    let mut grid = vec![baseline; nb];
+    let mut applied = 0usize;
+    let (mut gmin, mut gmax) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (s, e) in &phrases {
+        let a = ((*s * rate as f64) as usize).min(out.len());
+        let b = ((*e * rate as f64) as usize).min(out.len()).min(reference.len());
+        if b <= a {
+            continue;
+        }
+        let ur = rms(&out[a..b]);
+        let rr = rms(&reference[a..b]);
+        if ur <= 5e-3 || rr <= 1e-4 {
+            continue;
+        }
+        let gain = ((rr * ref_scale) / ur).clamp(0.5, 8.0);
+        applied += 1;
+        gmin = gmin.min(gain);
+        gmax = gmax.max(gain);
+        let ga = (a / block).min(nb - 1);
+        let gb = ((b + block - 1) / block).min(nb);
+        for v in &mut grid[ga..gb] {
+            *v = gain;
+        }
+    }
+    if applied == 0 {
+        return;
+    }
+
+    // ~1 s moving average over the gain grid.
+    let w = 10usize;
+    let mut pre = vec![0.0f64; nb + 1];
+    for i in 0..nb {
+        pre[i + 1] = pre[i] + grid[i] as f64;
+    }
+    let mut smooth = vec![baseline; nb];
+    for i in 0..nb {
+        let lo = i.saturating_sub(w / 2);
+        let hi = (i + w / 2 + 1).min(nb);
+        smooth[i] = ((pre[hi] - pre[lo]) / (hi - lo) as f64) as f32;
+    }
+    for v in smooth.iter_mut() {
+        *v = v.clamp(0.5, 8.0);
+    }
+
+    for (i, s) in out.iter_mut().enumerate() {
+        let pos = i as f32 / block as f32;
+        let i0 = (pos as usize).min(nb - 1);
+        let i1 = (i0 + 1).min(nb - 1);
+        let fr = pos - i0 as f32;
+        *s *= smooth[i0] * (1.0 - fr) + smooth[i1] * fr;
+    }
+    tracing::info!(
+        "[performance] windowed loudness: phrases={} applied={} baseline={baseline:.2} gains {}..{:.2}",
+        phrases.len(),
+        applied,
+        if applied > 0 { gmin } else { 1.0 },
+        if applied > 0 { gmax } else { 1.0 }
+    );
 }
 
 fn write_wav_mono(path: &std::path::Path, samples: &[f32], rate: u32) -> Result<(), String> {
@@ -429,13 +577,21 @@ fn mix_with_instrumental(
     normalize_peak(&mut vocal);
     let (inst, inst_rate) = decode_mp3_mono(instrumental_path)?;
     let inst = resample_linear(&inst, inst_rate, rate);
-    match vocals_stem_path.filter(|p| p.is_file()).map(decode_mp3_mono) {
-        Some(Ok((stem, stem_rate))) => {
-            let stem = resample_linear(&stem, stem_rate, rate);
-            balance_vocal_loudness(&mut vocal, rate, &stem, 1.0);
+    // Per-phrase loudness matching needs the original vocal stem (like-for-
+    // like). Without it, fall back to the old global balance against the
+    // instrumental, which is applied to the raw vocal below.
+    let stem_ref: Option<Vec<f32>> = vocals_stem_path
+        .filter(|p| p.is_file())
+        .map(decode_mp3_mono)
+        .map(|r| r.map(|(stem, stem_rate)| resample_linear(&stem, stem_rate, rate)))
+        .and_then(|r| r.ok());
+    let baseline = match &stem_ref {
+        Some(stem) => loudness_gain(&vocal, rate, stem, 1.0),
+        None => {
+            balance_vocal_loudness(&mut vocal, rate, &inst, 1.25);
+            1.0
         }
-        _ => balance_vocal_loudness(&mut vocal, rate, &inst, 1.25),
-    }
+    };
     let rate_f = rate as f64;
 
     // Re-align the vocal recording with the instrumental along the playback
@@ -556,6 +712,12 @@ fn mix_with_instrumental(
                 out[da + j] += vocal[sa + j] * VOCAL_GAIN;
             }
         }
+    }
+
+    // Per-phrase loudness curve on the mapped vocal (song-time axis), then
+    // mix the instrumental underneath.
+    if let Some(stem) = &stem_ref {
+        apply_windowed_loudness(&mut out, rate, stem, 1.0, baseline, frames);
     }
 
     for i in 0..out.len() {
